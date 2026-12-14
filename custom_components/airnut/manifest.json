@@ -1,9 +1,13 @@
 {
   "domain": "airnut",
-  "name": "Airnut Fun",
-  "documentation": "https://github.com/zllikey/AirnutFun",
+  "name": "空氣果 Fun (AirNut Fun)",
+  "documentation": "https://github.com/bluefoxlee/AirnutFun",
+  "issue_tracker": "https://github.com/bluefoxlee/AirnutFun/issues",
+  "config_flow": true,
+  "integration_type": "hub",
+  "iot_class": "local_push",
   "dependencies": [],
-  "codeowners": [],
+  "codeowners": ["@bluefoxlee"],
   "requirements": [],
-  "version": "2.0.8"
+  "version": "2.1.6"
 }

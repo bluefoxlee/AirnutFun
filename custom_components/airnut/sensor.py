@@ -8,9 +8,9 @@ import logging
 import datetime
 import voluptuous as vol
 from homeassistant.components.sensor import PLATFORM_SCHEMA
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import Entity
 import homeassistant.helpers.config_validation as cv
-from homeassistant.const import CONF_NAME
 
 from .const import (
     DOMAIN,
@@ -21,12 +21,30 @@ from .const import (
     ATTR_WEATHE,
     ATTR_VOLUME,
     ATTR_TIME,
+    CONF_IP,
+    CONF_NAME,
+    DEFAULT_SENSOR_NAME,
     MEASUREMENT_UNITE_DICT,
 )
 
 CONF_TYPE = "type"
-CONF_IP = "ip"
-DEFAULT_NAME = 'Airnut Fun'
+DEFAULT_NAME = DEFAULT_SENSOR_NAME
+
+SENSOR_NAMES = {
+    ATTR_TEMPERATURE: "溫度",
+    ATTR_HUMIDITY: "濕度",
+    ATTR_PM25: "空氣品質",
+    ATTR_BATTERY: "電量",
+    ATTR_WEATHE: "天氣",
+}
+
+SENSOR_ICONS = {
+    ATTR_TEMPERATURE: "mdi:thermometer",
+    ATTR_HUMIDITY: "mdi:water-percent",
+    ATTR_PM25: "mdi:blur",
+    ATTR_BATTERY: "mdi:battery",
+    ATTR_WEATHE: "mdi:weather-windy",
+}
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -46,9 +64,26 @@ async def async_setup_entry(hass, entry, async_add_entities):
     """Setup sensor platform."""
     if DOMAIN in hass.data:
         server = hass.data[DOMAIN]['server']
-        async_add_entities(
-            [AirnutSensor(entry.data, server)], False,
+        sensor_types = (
+            (entry.data[CONF_TYPE],)
+            if entry.data.get(CONF_TYPE)
+            else (
+                ATTR_TEMPERATURE,
+                ATTR_HUMIDITY,
+                ATTR_PM25,
+                ATTR_BATTERY,
+                ATTR_WEATHE,
+            )
         )
+        entities = []
+        for sensor_type in sensor_types:
+            config = dict(entry.data)
+            config[CONF_TYPE] = sensor_type
+            config["unique_id_prefix"] = (
+                f"{DOMAIN}_{entry.data[CONF_IP].replace(':', '_').replace('.', '_')}"
+            )
+            entities.append(AirnutSensor(config, server))
+        async_add_entities(entities, False)
     return True
 
 class AirnutSensor(Entity):
@@ -61,10 +96,16 @@ class AirnutSensor(Entity):
         self._server = server
         self._type = config.get(CONF_TYPE)
         self._ip = config.get(CONF_IP)
-        self._name = config.get(CONF_NAME)
-        if self._name == DEFAULT_NAME:
-            self._name += "_" + self._type
-        self._icon = None
+        self._device_name = config.get(CONF_NAME) or DEFAULT_NAME
+        # Translate the old English default without changing user-supplied
+        # custom device names.
+        if self._device_name == "Airnut Fun":
+            self._device_name = DEFAULT_NAME
+        self._name = SENSOR_NAMES.get(self._type, self._type)
+        self._icon = SENSOR_ICONS.get(self._type)
+        self._attr_name = self._name
+        self._attr_icon = self._icon
+        self._attr_has_entity_name = True
         self._state = None
         self._state_attrs = {
             self._type: None,
@@ -75,7 +116,10 @@ class AirnutSensor(Entity):
     @property
     def unique_id(self):
         """Return a unique ID to use for this sensor."""
-        return self.config.get("unique_id", None)
+        if self.config.get("unique_id"):
+            return self.config["unique_id"]
+        prefix = self.config.get("unique_id_prefix")
+        return f"{prefix}_{self._type}" if prefix else None
 
     @property
     def name(self):
@@ -83,12 +127,27 @@ class AirnutSensor(Entity):
         return self._name
 
     @property
+    def icon(self):
+        """Return the icon for this sensor."""
+        return self._icon
+
+    @property
+    def device_info(self):
+        """Group the Airnut sensors under one named device."""
+        return DeviceInfo(
+            identifiers={(DOMAIN, self._ip)},
+            name=self._device_name,
+            manufacturer="AirNut",
+            model="Fun",
+        )
+
+    @property
     def state(self):
         """Return the state of the sensor."""
         return self._state
 
     @property
-    def device_state_attributes(self):
+    def extra_state_attributes(self):
         """Return the state of the sensor."""
         return self._state_attrs
     
@@ -102,7 +161,15 @@ class AirnutSensor(Entity):
         self.async_schedule_update_ha_state(True)
 
     async def async_update(self):
-        self.hass.async_add_executor_job(self._server.update)
+        if self._type == ATTR_WEATHE:
+            # Weather is sent to the AirNut display by the socket protocol and
+            # is also exposed as the optional Chinese text entity in HA.
+            self._state = await self.hass.async_add_executor_job(
+                self._server.get_weather_status
+            )
+            self._state_attrs[self._type] = self._state
+            return
+        await self.hass.async_add_executor_job(self._server.update)
         try:
             data = self._server.get_data(self._ip)
             self._state = data[self._type]

@@ -1,0 +1,39 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "新增 AirNut Fun",
+        "description": "輸入目前 AirNut Fun 裝置的區域網路 IP，並設定 socket 更新行為。",
+        "data": {
+          "ip": "裝置 IP",
+          "name": "裝置名稱",
+          "night_start_hour": "夜間開始時間",
+          "night_end_hour": "夜間結束時間",
+          "is_night_update": "全天更新",
+          "scan_interval": "掃描間隔（秒）",
+          "weathe_code": "天氣城市代碼",
+          "display_time_offset": "AirNut 顯示時間偏移（小時）"
+        }
+      }
+    },
+    "abort": {
+        "already_configured": "此 IP 的 AirNut Fun 已經設定"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "AirNut Fun 設定",
+        "description": "修改後會套用到共用的 AirNut socket 伺服器。",
+        "data": {
+          "night_start_hour": "夜間開始時間",
+          "night_end_hour": "夜間結束時間",
+          "is_night_update": "全天更新",
+          "scan_interval": "掃描間隔（秒）",
+          "weathe_code": "天氣城市代碼",
+          "display_time_offset": "AirNut 顯示時間偏移（小時）"
+        }
+      }
+    }
+  }
+}

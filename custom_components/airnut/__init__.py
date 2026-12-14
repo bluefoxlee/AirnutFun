@@ -3,17 +3,17 @@
 import logging
 import datetime
 import json
+import re
 import select
 import voluptuous as vol
-import  threading
+import threading
 import time
 import requests
 from socket import socket, AF_INET, SOCK_STREAM, SOL_SOCKET, SO_REUSEADDR
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.helpers.typing import HomeAssistantType
+from homeassistant.core import HomeAssistant
 
-from homeassistant import config_entries
 import homeassistant.helpers.config_validation as cv
 from homeassistant.const import (
     CONF_SCAN_INTERVAL,
@@ -28,18 +28,26 @@ from .const import (
     ATTR_VOLUME,
     ATTR_WEATHE,
     ATTR_TIME,
+    CONF_DISPLAY_TIME_OFFSET,
+    CONF_IS_NIGHT_UPDATE,
+    CONF_NIGHT_END_HOUR,
+    CONF_NIGHT_START_HOUR,
+    CONF_WEATHE_CODE,
+    DEFAULT_DISPLAY_TIME_OFFSET,
+    DEFAULT_ENTRY_SCAN_INTERVAL,
+    DEFAULT_IS_NIGHT_UPDATE,
+    DEFAULT_NIGHT_END_HOUR,
+    DEFAULT_NIGHT_START_HOUR,
+    DEFAULT_WEATHE_CODE,
 )
 
-CONF_NIGHT_START_HOUR = "night_start_hour"
-CONF_NIGHT_END_HOUR = "night_end_hour"
-CONF_IS_NIGHT_UPDATE = "is_night_update"
 HOST_IP = "0.0.0.0"
-CONF_WEATHE_CODE = "weathe_code"
 SCAN_INTERVAL = datetime.timedelta(seconds=120)
 ZERO_TIME = datetime.datetime.fromtimestamp(0)
-weathestate= 0
+weathestate = 0
 weathe_status = ""
-weathe_code = 101010100
+weathe_code = DEFAULT_WEATHE_CODE
+display_time_offset = DEFAULT_DISPLAY_TIME_OFFSET
 
 
 CONFIG_SCHEMA = vol.Schema(
@@ -48,9 +56,12 @@ CONFIG_SCHEMA = vol.Schema(
             {
                 vol.Optional(CONF_NIGHT_START_HOUR, default=ZERO_TIME): cv.datetime,
                 vol.Optional(CONF_NIGHT_END_HOUR, default=ZERO_TIME): cv.datetime,
-                vol.Optional(CONF_IS_NIGHT_UPDATE, default=True): cv.boolean,
+                vol.Optional(CONF_IS_NIGHT_UPDATE, default=DEFAULT_IS_NIGHT_UPDATE): cv.boolean,
                 vol.Optional(CONF_SCAN_INTERVAL, default=SCAN_INTERVAL): cv.time_period,
-                vol.Optional(CONF_WEATHE_CODE, default="101010100"): cv.string,
+                vol.Optional(CONF_WEATHE_CODE, default=DEFAULT_WEATHE_CODE): cv.string,
+                vol.Optional(
+                    CONF_DISPLAY_TIME_OFFSET, default=DEFAULT_DISPLAY_TIME_OFFSET
+                ): cv.positive_int,
             }
         )
     },
@@ -63,62 +74,298 @@ ip_data_dict = {}
 socket_ip_dict = {}
 sockfda = {}
 
-def setup(hass, config):
-    global weathe_code
-    """Set up platform using YAML."""
-    night_start_hour = config[DOMAIN].get(CONF_NIGHT_START_HOUR)
-    night_end_hour = config[DOMAIN].get(CONF_NIGHT_END_HOUR)
-    is_night_update = config[DOMAIN].get(CONF_IS_NIGHT_UPDATE)
-    scan_interval = config[DOMAIN].get(CONF_SCAN_INTERVAL)
-    weathe_code = config[DOMAIN].get(CONF_WEATHE_CODE)
-    
-    run_weather = threading.Thread(target=func_weather)  #新建天气循环线程
-    run_weather.start()
-    
-    server = AirnutSocketServer(night_start_hour, night_end_hour, is_night_update, scan_interval,weathe_code,config)
 
-    hass.data[DOMAIN] = {
-        'server': server
+def _format_time(value):
+    """Return an AirNut-compatible HHMMSS value from YAML or UI input."""
+
+    if isinstance(value, (datetime.datetime, datetime.time)):
+        return value.strftime("%H%M%S")
+    if isinstance(value, str):
+        for time_format in ("%H:%M:%S", "%H:%M", "%H%M%S"):
+            try:
+                return datetime.datetime.strptime(value, time_format).strftime("%H%M%S")
+            except ValueError:
+                continue
+    return "000000"
+
+
+def _as_timedelta(value):
+    """Normalize the legacy timedelta and the UI's seconds value."""
+
+    if isinstance(value, datetime.timedelta):
+        return value
+    if isinstance(value, (int, float)):
+        return datetime.timedelta(seconds=value)
+    return SCAN_INTERVAL
+
+
+def _entry_settings(entry):
+    """Return runtime settings stored by a config entry."""
+
+    options = entry.options
+    return {
+        CONF_NIGHT_START_HOUR: options.get(
+            CONF_NIGHT_START_HOUR, DEFAULT_NIGHT_START_HOUR
+        ),
+        CONF_NIGHT_END_HOUR: options.get(CONF_NIGHT_END_HOUR, DEFAULT_NIGHT_END_HOUR),
+        CONF_IS_NIGHT_UPDATE: options.get(
+            CONF_IS_NIGHT_UPDATE, DEFAULT_IS_NIGHT_UPDATE
+        ),
+        CONF_SCAN_INTERVAL: options.get(CONF_SCAN_INTERVAL, DEFAULT_ENTRY_SCAN_INTERVAL),
+        CONF_WEATHE_CODE: options.get(CONF_WEATHE_CODE, DEFAULT_WEATHE_CODE),
+        CONF_DISPLAY_TIME_OFFSET: options.get(
+            CONF_DISPLAY_TIME_OFFSET, DEFAULT_DISPLAY_TIME_OFFSET
+        ),
     }
 
+
+def _set_global_settings(settings):
+    """Keep the existing AirNut protocol globals in sync with UI/YAML settings."""
+
+    global weathe_code
+    global display_time_offset
+    weathe_code = settings.get(CONF_WEATHE_CODE, DEFAULT_WEATHE_CODE)
+    display_time_offset = settings.get(
+        CONF_DISPLAY_TIME_OFFSET, DEFAULT_DISPLAY_TIME_OFFSET
+    )
+
+
+def _ensure_weather_thread(domain_data):
+    """Start the legacy weather updater once for this Home Assistant instance."""
+
+    weather_thread = domain_data.get("weather_thread")
+    if weather_thread and weather_thread.is_alive():
+        return
+
+    weather_thread = threading.Thread(
+        target=func_weather,
+        name="airnut_weather",
+        daemon=True,
+    )
+    weather_thread.start()
+    domain_data["weather_thread"] = weather_thread
+
+
+def _ensure_server(hass, settings, source):
+    """Create the shared socket server for either YAML or config-entry setup."""
+
+    domain_data = hass.data.setdefault(DOMAIN, {})
+    settings = dict(settings)
+    server = domain_data.get("server")
+
+    if source == "yaml":
+        domain_data["yaml_configured"] = True
+
+    if server is None:
+        _set_global_settings(settings)
+        _ensure_weather_thread(domain_data)
+        server = AirnutSocketServer(
+            settings.get(CONF_NIGHT_START_HOUR, ZERO_TIME),
+            settings.get(CONF_NIGHT_END_HOUR, ZERO_TIME),
+            settings.get(CONF_IS_NIGHT_UPDATE, DEFAULT_IS_NIGHT_UPDATE),
+            _as_timedelta(settings.get(CONF_SCAN_INTERVAL, SCAN_INTERVAL)),
+            settings.get(CONF_WEATHE_CODE, DEFAULT_WEATHE_CODE),
+            settings,
+        )
+        domain_data["server"] = server
+    elif source == "yaml" or not domain_data.get("yaml_configured"):
+        _set_global_settings(settings)
+        server.apply_config(settings)
+
+    return server
+
+
+def setup(hass, config):
+    """Set up platform using YAML."""
+
+    hass.data.setdefault(DOMAIN, {})
+    if DOMAIN in config:
+        _ensure_server(hass, config[DOMAIN], "yaml")
     return True
 
+
+async def async_setup(hass: HomeAssistant, config: dict) -> bool:
+    """Set up the integration and retain support for legacy YAML."""
+
+    hass.data.setdefault(DOMAIN, {})
+    if DOMAIN in config:
+        _ensure_server(hass, config[DOMAIN], "yaml")
+    return True
+
+
+
+_WEATHER_HEADERS = {
+    "Referer": "http://www.weather.com.cn/",
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/86.0.4240.198 Safari/537.36"
+    ),
+}
+
+
+_WEATHER_TEXT_MAP = {
+    "晴": "晴",
+    "多云": "多雲",
+    "阴": "陰",
+    "阵雨": "陣雨",
+    "雷阵雨": "雷雨",
+    "雷阵雨伴有冰雹": "雷雨冰雹",
+    "雨夹雪": "雨夾雪",
+    "小雨": "小雨",
+    "中雨": "中雨",
+    "大雨": "大雨",
+    "暴雨": "暴雨",
+    "大暴雨": "暴雨",
+    "特大暴雨": "暴雨",
+    "阵雪": "陣雪",
+    "小雪": "小雪",
+    "中雪": "中雪",
+    "大雪": "大雪",
+    "暴雪": "暴雪",
+    "雾": "霧",
+    "冻雨": "凍雨",
+    "沙尘暴": "沙塵暴",
+    "强沙尘暴": "強沙塵",
+    "扬沙": "揚沙",
+    "浮尘": "浮塵",
+    "霾": "霾",
+}
+
+
+def _normalize_weather_text(weather):
+    """Convert the provider's simplified, verbose label to concise Traditional Chinese."""
+
+    weather = str(weather or "").strip()
+    if not weather:
+        return ""
+    if weather in _WEATHER_TEXT_MAP:
+        return _WEATHER_TEXT_MAP[weather]
+
+    # Keep unknown combinations readable, such as "多云转晴" -> "多雲轉晴".
+    return weather.translate(
+        str.maketrans(
+            {
+                "云": "雲",
+                "阴": "陰",
+                "阵": "陣",
+                "夹": "夾",
+                "雾": "霧",
+                "冻": "凍",
+                "尘": "塵",
+                "扬": "揚",
+                "转": "轉",
+            }
+        )
+    )
+
+
+def _weather_to_airnut_state(weather):
+    """Convert Chinese weather text to the AirNut numeric weather state."""
+
+    weather = str(weather or "").strip()
+    exact_states = {
+        "晴": 0,
+        "陰": 1,
+        "多雲": 1,
+        "雨": 3,
+        "陣雨": 3,
+        "雷陣雨": 3,
+        "雷陣雨伴有冰雹": 3,
+        "雨夾雪": 6,
+        "小雨": 3,
+        "中雨": 3,
+        "大雨": 3,
+        "暴雨": 3,
+        "大暴雨": 3,
+        "特大暴雨": 3,
+        "陣雪": 5,
+        "小雪": 5,
+        "中雪": 5,
+        "大雪": 5,
+        "暴雪": 5,
+        "霧": 2,
+        "凍雨": 6,
+        "沙塵暴": 2,
+        "霾": 2,
+    }
+    if weather in exact_states:
+        return exact_states[weather]
+
+    # Forecast text can contain transitions such as "多雲轉晴". Keep the
+    # broad mapping used by the original integration for those values too.
+    if any(token in weather for token in ("雷", "雨")):
+        return 3
+    if "雪" in weather:
+        return 5
+    if any(token in weather for token in ("霧", "霾", "沙塵", "浮塵")):
+        return 2
+    if any(token in weather for token in ("多雲", "陰", "雲")):
+        return 1
+    return 0 if "晴" in weather else 1
+
+
+def _parse_weather_com_cn_response(response_text):
+    """Parse weather.com's legacy JavaScript response into a weather label."""
+
+    match = re.search(r"dataSK\s*=\s*(\{.*?\})\s*;?\s*$", response_text, re.S)
+    if not match:
+        raise ValueError("weather.com.cn response did not contain dataSK")
+
+    data = json.loads(match.group(1))
+    weather = _normalize_weather_text(data.get("weather", ""))
+    if not weather:
+        raise ValueError("weather.com.cn response did not contain weather")
+    return weather
+
+
+def _fetch_weather_status():
+    """Fetch weather text for the configured Chinese weather city code.
+
+    The former api.help.bj.cn endpoint is no longer reliably reachable. The
+    weather.com.cn endpoint keeps the same 9-digit city code and returns the
+    current Chinese weather label used by the AirNut display.
+    """
+
+    city_code = str(weathe_code).strip()
+    if not city_code:
+        raise ValueError("weather city code is empty")
+
+    primary_url = f"https://d1.weather.com.cn/sk_2d/{city_code}.html"
+    response = requests.get(primary_url, headers=_WEATHER_HEADERS, timeout=15)
+    response.raise_for_status()
+    response.encoding = "utf-8"
+    return _parse_weather_com_cn_response(response.text)
 
 
 def func_weather():
     global weathestate
     global weathe_status
-    global weathe_code
     errcount = 0
-    wet_dataA={"晴":0,"阴":1,"多云":1,"雨":3,"阵雨":3,"雷阵雨":3,"雷阵雨伴有冰雹":3,"雨夹雪":6,"小雨":3,"中雨":3,"大雨":3,"暴雨":3,"大暴雨":3,"特大暴雨":3,"阵雪":5,"小雪":5,"中雪":5,"大雪":5,"暴雪":5,"雾":2,"冻雨":6,"沙尘暴":2,"小雨转中雨":3,"中雨转大雨":3,"大雨转暴雨":3,"暴雨转大暴雨":3,"大暴雨转特大暴雨":3,"小雪转中雪":5,"中雪转大雪":5,"大雪转暴雪":5,"浮沉":2,"扬沙":2,"强沙尘暴":2,"霾":2}
-    header = {'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/86.0.4240.198 Safari/537.36'}
     while True:
-        datayesorno = False
         try:
-            res = requests.get('https://api.help.bj.cn/apis/weather/?id='+str(weathe_code),headers=header)
-            #print('https://api.help.bj.cn/apis/weather/?id='+str(weathe_code))
-            res.encoding='utf-8'
-            if res.status_code==200:
-                jsonData = res.json()
-                jsonwt = jsonData['weather']
-                datayesorno = True
-                #print(jsonData)
-        except:
-            continue
-        if datayesorno:
-            print(jsonData['weather'])
-            weathe_status = jsonData['weather']
-            try:
-                weathestate = wet_dataA[jsonData['weather']]
-            except:
-                continue
+            weather = _fetch_weather_status()
+            weathe_status = weather
+            weathestate = _weather_to_airnut_state(weather)
+            _LOGGER.info(
+                "Airnut weather updated: city_code=%s weather=%s state=%s",
+                weathe_code,
+                weather,
+                weathestate,
+            )
             errcount = 0
             time.sleep(600)
-        else:
+        except Exception as err:  # Keep the socket service alive if weather is unavailable.
             errcount = errcount + 1
+            _LOGGER.warning(
+                "Airnut weather update failed for city_code=%s (%s/%s): %s",
+                weathe_code,
+                errcount,
+                3,
+                err,
+            )
             if errcount >= 3:
                 errcount = 0
-                #print(res.text())
                 time.sleep(600)
             else:
                 time.sleep(30)
@@ -129,31 +376,70 @@ def get_time():
     return (datetime.datetime.utcnow() + datetime.timedelta(hours=8)).strftime("%Y-%m-%d %H:%M:%S")
 
 def get_time_unix():
-    return int((datetime.datetime.now() + datetime.timedelta(hours=8)).timestamp())
+    # AirNut expects local display time encoded as unix timestamp, not true UTC.
+    global display_time_offset
+    local_time = datetime.datetime.now() + datetime.timedelta(hours=display_time_offset)
+    return int(local_time.timestamp())
         
-async def async_setup_entry(hass: HomeAssistantType, entry: ConfigEntry):
-    hass.async_create_task(
-        hass.config_entries.async_forward_entry_setup(entry, "sensor")
-    )
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
+    domain_data = hass.data.setdefault(DOMAIN, {})
+    _ensure_server(hass, _entry_settings(entry), "entry")
+    domain_data.setdefault("config_entries", set()).add(entry.entry_id)
+
+    await hass.config_entries.async_forward_entry_setups(entry, ("sensor",))
+    entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     return True
 
-async def async_unload_entry(hass, entry):
+
+async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry):
     """Unload a config entry."""
-    hass.config_entries.async_forward_entry_unload(entry, "sensor")
 
-    await hass.async_add_executor_job(hass.data[DOMAIN]['server'].unload)
+    unload_ok = await hass.config_entries.async_unload_platforms(entry, ("sensor",))
+    if not unload_ok:
+        return False
+
+    domain_data = hass.data.get(DOMAIN, {})
+    config_entries = domain_data.get("config_entries", set())
+    config_entries.discard(entry.entry_id)
+
+    # YAML and all UI entries share one TCP listener. Do not close it while
+    # another source still uses it.
+    if not config_entries and not domain_data.get("yaml_configured"):
+        server = domain_data.pop("server", None)
+        if server:
+            await hass.async_add_executor_job(server.unload)
 
     return True
+
+
+async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Apply Options Flow changes without restarting Home Assistant."""
+
+    domain_data = hass.data.get(DOMAIN, {})
+    if domain_data.get("yaml_configured"):
+        _LOGGER.warning("Airnut YAML 設定仍在使用；請移除 YAML 後再使用 UI 選項")
+        return
+
+    server = domain_data.get("server")
+    if server is None:
+        return
+
+    settings = _entry_settings(entry)
+    _set_global_settings(settings)
+    server.apply_config(settings)
+    await hass.async_add_executor_job(server.update)
 
 class AirnutSocketServer:
 
     def __init__(self, night_start_hour, night_end_hour, is_night_update, scan_interval,weathe_code,config):
         self._lastUpdateTime = ZERO_TIME
-        self._night_start_hour = night_start_hour.strftime("%H%M%S")
-        self._night_end_hour = night_end_hour.strftime("%H%M%S")
-        self._is_night_update = is_night_update
-        self._scan_interval = scan_interval
-        self._weathe_code = weathe_code
+        self.apply_config({
+            CONF_NIGHT_START_HOUR: night_start_hour,
+            CONF_NIGHT_END_HOUR: night_end_hour,
+            CONF_IS_NIGHT_UPDATE: is_night_update,
+            CONF_SCAN_INTERVAL: scan_interval,
+            CONF_WEATHE_CODE: weathe_code,
+        })
         self._config = config
 
         self._socketServer = socket(AF_INET, SOCK_STREAM)
@@ -170,6 +456,24 @@ class AirnutSocketServer:
 
         _LOGGER.debug("socket Server loaded")
         self.update()
+
+    def apply_config(self, settings):
+        """Apply shared runtime settings from YAML or Options Flow."""
+
+        self._night_start_hour = _format_time(
+            settings.get(CONF_NIGHT_START_HOUR, DEFAULT_NIGHT_START_HOUR)
+        )
+        self._night_end_hour = _format_time(
+            settings.get(CONF_NIGHT_END_HOUR, DEFAULT_NIGHT_END_HOUR)
+        )
+        self._is_night_update = settings.get(
+            CONF_IS_NIGHT_UPDATE, DEFAULT_IS_NIGHT_UPDATE
+        )
+        self._scan_interval = _as_timedelta(
+            settings.get(CONF_SCAN_INTERVAL, SCAN_INTERVAL)
+        )
+        self._weathe_code = settings.get(CONF_WEATHE_CODE, DEFAULT_WEATHE_CODE)
+        self._config = settings
 
     def get_state(self):
         return "new"
@@ -299,8 +603,17 @@ class AirnutSocketServer:
         except:
             return {}
 
+    def get_weather_status(self):
+        """Return the latest weather text fetched for the AirNut display."""
+
+        return weathe_status or None
+
     def unload(self):
         """Signal shutdown of sock."""
         _LOGGER.info("AirnutSensor Sock close")
-        self._socketServer.shutdown(2)
+        socket_ip_dict.pop(self._socketServer, None)
+        try:
+            self._socketServer.shutdown(2)
+        except OSError:
+            pass
         self._socketServer.close()

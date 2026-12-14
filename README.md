@@ -1,107 +1,86 @@
-# 空气果 Fun Home Assistant 插件
+# 空氣果 Fun Home Assistant 整合
 
-## 接入方式
+這是 AirNut Fun 的 Home Assistant 自訂整合，支援區域網路 Socket 通訊、原生 Config Flow／Options Flow，以及舊版 YAML 設定相容性。
 
-1. 在路由器自定义域名（DNS劫持，或其他名字）中设置***apn2.airnut.com***指向自己的Home Assistant内网地址，比如我的是***10.0.0.10***，具体方法建议自行搜索。
-2. 用[Easylink app](https://www.mxchip.com/easylink/)连接好WiFi后(空气果亮绿灯即连接成功)，双击退出WiFi连接模式。
-3. 通过hacs安装，或者复制文件到custom_components
-4. 进行如下配置
-###
-1. 夜间是否更新   is_night_update: False  这功能已经实现，可正常使用
-2. 默认情况如下，is_night_update=true  24小时更新，is_night_update=false，夜间停止更新，其余时间照常更新，想一直关闭更新把夜间开始时间改成 00:00:00
-3. 检测时间 由 SCAN_INTERVAL = datetime.timedelta(seconds=120)  控制,需要间隔多久自己修改,默认2分钟
-4. 想一直亮屏可以修改为1分钟或者更低(触发一次更新pm2.5，会持续亮屏1-2分钟)
+目前建議使用 Home Assistant UI 設定；YAML 僅保留給既有安裝與回復使用。
 
-```
-# 这个是必须有的
+## 安裝
+
+### Marketplace／HACS
+
+在 Home Assistant 的 Marketplace 搜尋「空氣果 Fun (AirNut Fun)」並安裝，然後重新啟動 Home Assistant。
+
+### 手動安裝
+
+將 `custom_components/airnut` 複製到 Home Assistant 的 `/config/custom_components/airnut`，確認 `manifest.json`、`config_flow.py`、`strings.json` 與 `translations/` 都存在，再重新啟動 Home Assistant。
+
+## 透過 UI 設定
+
+前往「設定 → 裝置與服務 → 新增整合」，搜尋「空氣果 Fun (AirNut Fun)」，輸入：
+
+- AirNut Fun 的區域網路 IP
+- 裝置名稱
+- 夜間更新開關與開始／結束時間
+- 掃描間隔
+- 天氣城市代碼
+- AirNuts 顯示時間偏移（預設 `+8`）
+
+新增後會建立一個裝置及以下實體：
+
+- 溫度
+- 濕度
+- 空氣品質（PM2.5）
+- 電量
+- 天氣
+
+「天氣」實體同時保留給 AirNuts Air 顯示使用，不是 Home Assistant 的完整 `weather` 平台。天氣文字會轉換為繁體中文；AirNuts 裝置收到的數字天氣狀態與特殊顯示時間偏移邏輯維持不變。
+
+Options Flow 可從整合卡片的「設定」修改掃描間隔、天氣城市代碼、夜間更新及顯示時間偏移。
+
+## 從 YAML 遷移
+
+整合仍支援舊版 YAML，但同一個 AirNut 不應同時啟用 YAML 與 UI 設定。兩者同時存在時，YAML 設定優先，Options Flow 的修改不會覆蓋 YAML runtime。
+
+建議順序：
+
+1. 備份 `custom_components/airnut` 與 `configuration.yaml`。
+2. 先透過 UI 新增 AirNut Fun，填入目前使用的 IP 與參數。
+3. 確認五個實體、AirNuts 顯示與時間偏移正常。
+4. 將 `configuration.yaml` 中啟用的 `airnut:` 區塊，以及舊的 `sensor: - platform: airnut` 項目註解或移除。
+5. 重新啟動 Home Assistant，之後從整合卡片修改設定。
+
+如果 Home Assistant 顯示「不是從使用者介面設定」，通常代表 `configuration.yaml` 裡仍有啟用的 `airnut:` 區塊。
+
+## 舊版 YAML 範例
+
+下列設定僅供既有安裝相容使用：
+
+```yaml
 airnut:
-  #开启定时更新数据 true=24小时更新,false=夜间停止更新，其余时间照常更新，一直关闭更新把夜间开始时间改成 00:00:00
-  is_night_update: False
-  #夜间开始时间
-  night_start_hour: 0001-01-01 23:00:00
-  #这里有两个选择，上面的是夜间停止更新，下面的是关闭所有时段自动检测功能
-  night_start_hour: 0001-01-01 0:00:00
-  #夜间结束时间
-  night_end_hour: 0001-01-01 06:00:00
- #天气城市代码
-  weathe_code: 101280800
-  
-# ip为空气果内网的ip地址，空气果1s共四项数据，分别写四个类型的传感器
+  is_night_update: false
+  night_start_hour: 0001-01-01 00:00:00
+  night_end_hour: 0001-01-01 08:00:00
+  weathe_code: 101230201
+  display_time_offset: 8
+
 sensor:
   - platform: airnut
-    ip: "10.0.0.105"
+    ip: "192.168.1.18"
     type: temperature
   - platform: airnut
-    ip: "10.0.0.105"
+    ip: "192.168.1.18"
     type: humidity
   - platform: airnut
-    ip: "10.0.0.105"
+    ip: "192.168.1.18"
     type: pm25
   - platform: airnut
-    ip: "10.0.0.105"
+    ip: "192.168.1.18"
     type: battery
   - platform: airnut
-    ip: "10.0.0.105"
+    ip: "192.168.1.18"
     type: weathe
-
-# 如果有第二个空气果，可以在下面继续，以此类推
-  - platform: airnut
-    ip: "10.0.0.xxx"
-    type: temperature
-  - platform: airnut
-    ip: "10.0.0.xxx"
-    type: humidity
-  - platform: airnut
-    ip: "10.0.0.xxx"
-    type: pm25
-  - platform: airnut
-    ip: "10.0.0.xxx"
-    type: battery
-  - platform: airnut
-    ip: "10.0.0.xxx"
-    type: weathe
-
-
-
-# 定义图标和名称
-# 在customize.yaml文件插入下面几项
-sensor.airnut_fun_pm25:
-  icon: mdi:blur
-  friendly_name: 空气质量
-sensor.airnut_fun_battery:
-  icon: mdi:battery
-  friendly_name: 电量
-sensor.airnut_fun_temperature:
-  icon: mdi:thermometer
-  friendly_name: 温度
-sensor.airnut_fun_humidity:
-  icon: mdi:water-percent
-  friendly_name: 湿度
-sensor.airnut_fun_weathe:
-  icon: mdi:weather-windy
-  friendly_name: 天气
-  
 ```
-## 里面的城市天气代码需要改成你所在的城市代码
-## 代码请到这里寻找
-https://help.bj.cn/Weathera/20200304/320AD84ECBB0C14FBCF3518941E56179.html
-http://api.help.bj.cn/api/CityCode.XLS
-https://cdn.heweather.com/china-city-list.txt 城市代码表
-## 天气每隔10分钟更新一次，可谓聊胜于无
 
-# 如果遇到时间不准确，或者是utc时间，请看下面
-## 找到项目里面的_init_.py文件，找到下面
-## def get_time_unix():
-##     return int((datetime.datetime.now() + datetime.timedelta(hours=8)).timestamp())
-## 改成
-##  return int((datetime.datetime.now() + datetime.timedelta(hours=8)).timestamp())
-## 或者
-##  return int((datetime.datetime.utcnow() + datetime.timedelta(hours=8)).timestamp())
-## 请自行测试那一条适用，导致这个原因是docker环境或者主机环境时区问题影响,每个设备不能同时照顾
+## 回復
 
-# 其他
-### 我也是修改的，没有利益关系，如有其它冲突，请告诉
-
-### 最后谢谢之前写airnut 1s的大佬，[原贴地址](https://github.com/billhu1996/Airnut/)
-
-
+如果 UI 遷移後不符合預期，停止或重新啟動 Home Assistant，還原備份的 `custom_components/airnut` 與 `configuration.yaml`，再重新啟動即可。
