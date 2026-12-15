@@ -1,7 +1,7 @@
 """ Constants """
 # Base component constants
 DOMAIN = "airnut"
-VERSION = "2.1.6"
+VERSION = "2.1.7"
 ISSUE_URL = "https://github.com/billhu1996/Airnut/issues"
 ISSUE_URL2 = "https://github.com/zllikey/AirnutFun/issues"
 ATTRIBUTION = ""
