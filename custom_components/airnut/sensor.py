@@ -157,8 +157,15 @@ class AirnutSensor(Entity):
         return MEASUREMENT_UNITE_DICT[self._type]
 
     async def async_added_to_hass(self):
-        """Once the entity is added we should update to get the initial data loaded."""
-        self.async_schedule_update_ha_state(True)
+        """Add the entity without blocking Home Assistant startup.
+
+        AirNut Fun is a push socket integration.  The device may be offline
+        or may need a moment to reconnect after Home Assistant starts, so an
+        immediate forced refresh here can leave bootstrap waiting on the
+        entity.  The normal sensor platform polling will perform the first
+        refresh after startup; until then the entity remains unknown.
+        """
+        return
 
     async def async_update(self):
         if self._type == ATTR_WEATHE:
