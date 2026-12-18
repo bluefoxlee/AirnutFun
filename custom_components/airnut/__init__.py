@@ -487,6 +487,21 @@ class AirnutSocketServer:
         except:
             return None
 
+    def _send_detect_after_delay(self, sock, detect_msg):
+        """Send the delayed detect packet without blocking sensor updates."""
+
+        if sock not in socket_ip_dict:
+            return
+        try:
+            sock.send(self.object_to_json_data(detect_msg))
+        except OSError as err:
+            _LOGGER.warning("Delayed Airnut detect send failed: %s", err)
+            socket_ip_dict.pop(sock, None)
+            try:
+                sock.close()
+            except OSError:
+                pass
+
     def update(self):
         global socket_ip_dict
 
@@ -531,14 +546,22 @@ class AirnutSocketServer:
                 _LOGGER.info("going to accept new connection")
                 try:
                     sockfd, (host, _) = sock.accept()
+                    sockfd.settimeout(1)
                     sockfda = sockfd
                     socket_ip_dict[sockfd] = host
                     _LOGGER.info("Client (%s) connected", socket_ip_dict[sockfd])
                     try:
                         #连接首先发送一次对时
                         sockfd.send(self.object_to_json_data(check_msg))
-                        time.sleep(15)
-                        sockfd.send(self.object_to_json_data(detect_msg))
+                        # Preserve the device's 15-second protocol delay, but
+                        # do it outside the HA sensor update worker.
+                        timer = threading.Timer(
+                            15,
+                            self._send_detect_after_delay,
+                            args=(sockfd, detect_msg),
+                        )
+                        timer.daemon = True
+                        timer.start()
                     except OSError as e:
                         _LOGGER.error("Client error 1 %s", e)
                         sockfd.shutdown(2)
