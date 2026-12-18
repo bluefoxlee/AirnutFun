@@ -48,6 +48,14 @@ SENSOR_ICONS = {
 
 _LOGGER = logging.getLogger(__name__)
 
+# AirNut Fun is a push-style socket integration.  The sensor platform still
+# needs to poll the shared cache, but the default 30-second interval can cause
+# overlapping socket reads while the device reconnects.  Keep the Home
+# Assistant entity polling deliberately slow; the AirNut display protocol and
+# its own command interval remain unchanged.
+SCAN_INTERVAL = datetime.timedelta(seconds=600)
+PARALLEL_UPDATES = 1
+
 PLATFORM_SCHEMA = PLATFORM_SCHEMA.extend({
     vol.Optional(CONF_NAME, default=DEFAULT_NAME): cv.string,
     vol.Required(CONF_IP): cv.string,
