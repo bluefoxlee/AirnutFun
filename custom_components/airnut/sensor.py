@@ -7,6 +7,7 @@ modify by zllikey
 import logging
 import datetime
 import voluptuous as vol
+from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
 from homeassistant.components.sensor import PLATFORM_SCHEMA
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import Entity
@@ -173,7 +174,16 @@ class AirnutSensor(Entity):
         entity.  The normal sensor platform polling will perform the first
         refresh after startup; until then the entity remains unknown.
         """
-        return
+        self.async_on_remove(
+            self.hass.bus.async_listen_once(
+                EVENT_HOMEASSISTANT_STARTED,
+                self._async_home_assistant_started,
+            )
+        )
+
+    async def _async_home_assistant_started(self, _event):
+        """Refresh once after bootstrap has completed."""
+        self.async_schedule_update_ha_state(True)
 
     async def async_update(self):
         if self._type == ATTR_WEATHE:
