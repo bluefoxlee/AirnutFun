@@ -1,7 +1,7 @@
 """ Constants """
 # Base component constants
 DOMAIN = "airnut"
-VERSION = "2.1.12"
+VERSION = "2.2.0"
 ISSUE_URL = "https://github.com/billhu1996/Airnut/issues"
 ISSUE_URL2 = "https://github.com/zllikey/AirnutFun/issues"
 ATTRIBUTION = ""
@@ -21,6 +21,8 @@ CONF_NIGHT_START_HOUR = "night_start_hour"
 CONF_NIGHT_END_HOUR = "night_end_hour"
 CONF_IS_NIGHT_UPDATE = "is_night_update"
 CONF_WEATHE_CODE = "weathe_code"
+CONF_WEATHER_LATITUDE = "weather_latitude"
+CONF_WEATHER_LONGITUDE = "weather_longitude"
 CONF_DISPLAY_TIME_OFFSET = "display_time_offset"
 
 #Unit
@@ -39,6 +41,8 @@ DEFAULT_NIGHT_START_HOUR = "00:00:00"
 DEFAULT_NIGHT_END_HOUR = "00:00:00"
 DEFAULT_IS_NIGHT_UPDATE = True
 DEFAULT_WEATHE_CODE = "101010100"
+DEFAULT_WEATHER_LATITUDE = 24.44
+DEFAULT_WEATHER_LONGITUDE = 118.32
 DEFAULT_DISPLAY_TIME_OFFSET = 8
 DEFAULT_SENSOR_NAME = "空氣果 Fun"
 

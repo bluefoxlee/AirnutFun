@@ -17,6 +17,8 @@ from .const import (
     CONF_NIGHT_END_HOUR,
     CONF_NIGHT_START_HOUR,
     CONF_WEATHE_CODE,
+    CONF_WEATHER_LATITUDE,
+    CONF_WEATHER_LONGITUDE,
     DEFAULT_DISPLAY_TIME_OFFSET,
     DEFAULT_ENTRY_SCAN_INTERVAL,
     DEFAULT_IS_NIGHT_UPDATE,
@@ -24,6 +26,8 @@ from .const import (
     DEFAULT_NIGHT_START_HOUR,
     DEFAULT_SENSOR_NAME,
     DEFAULT_WEATHE_CODE,
+    DEFAULT_WEATHER_LATITUDE,
+    DEFAULT_WEATHER_LONGITUDE,
     DOMAIN,
     MAX_DISPLAY_TIME_OFFSET,
     MAX_SCAN_INTERVAL,
@@ -32,8 +36,20 @@ from .const import (
 )
 
 
+def _weather_coordinate_defaults(defaults: dict) -> tuple[float, float]:
+    """Preserve existing entries while moving weather lookup to coordinates."""
+
+    if CONF_WEATHER_LATITUDE in defaults and CONF_WEATHER_LONGITUDE in defaults:
+        return float(defaults[CONF_WEATHER_LATITUDE]), float(defaults[CONF_WEATHER_LONGITUDE])
+    if str(defaults.get(CONF_WEATHE_CODE, "")) == "101010100":
+        return 25.0330, 121.5654
+    return DEFAULT_WEATHER_LATITUDE, DEFAULT_WEATHER_LONGITUDE
+
+
 def _settings_schema(defaults: dict, include_identity: bool = False) -> dict:
     """Build the shared setup/options form schema."""
+
+    weather_latitude, weather_longitude = _weather_coordinate_defaults(defaults)
 
     schema = {
         vol.Required(
@@ -55,10 +71,12 @@ def _settings_schema(defaults: dict, include_identity: bool = False) -> dict:
             vol.Coerce(int),
             vol.Range(min=MIN_SCAN_INTERVAL, max=MAX_SCAN_INTERVAL),
         ),
-        vol.Required(
-            CONF_WEATHE_CODE,
-            default=defaults.get(CONF_WEATHE_CODE, DEFAULT_WEATHE_CODE),
-        ): cv.string,
+        vol.Required(CONF_WEATHER_LATITUDE, default=weather_latitude): vol.All(
+            vol.Coerce(float), vol.Range(min=-90, max=90)
+        ),
+        vol.Required(CONF_WEATHER_LONGITUDE, default=weather_longitude): vol.All(
+            vol.Coerce(float), vol.Range(min=-180, max=180)
+        ),
         vol.Required(
             CONF_DISPLAY_TIME_OFFSET,
             default=defaults.get(
@@ -93,7 +111,8 @@ def _entry_options(user_input: dict) -> dict:
             CONF_NIGHT_END_HOUR,
             CONF_IS_NIGHT_UPDATE,
             CONF_SCAN_INTERVAL,
-            CONF_WEATHE_CODE,
+            CONF_WEATHER_LATITUDE,
+            CONF_WEATHER_LONGITUDE,
             CONF_DISPLAY_TIME_OFFSET,
         )
     }

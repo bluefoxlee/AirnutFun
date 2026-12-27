@@ -11,7 +11,8 @@
           "night_end_hour": "夜間結束時間",
           "is_night_update": "全天更新",
           "scan_interval": "掃描間隔（秒）",
-          "weathe_code": "天氣城市代碼",
+          "weather_latitude": "天氣地點緯度",
+          "weather_longitude": "天氣地點經度",
           "display_time_offset": "AirNut 顯示時間偏移（小時）"
         }
       }
@@ -30,7 +31,8 @@
           "night_end_hour": "夜間結束時間",
           "is_night_update": "全天更新",
           "scan_interval": "掃描間隔（秒）",
-          "weathe_code": "天氣城市代碼",
+          "weather_latitude": "天氣地點緯度",
+          "weather_longitude": "天氣地點經度",
           "display_time_offset": "AirNut 顯示時間偏移（小時）"
         }
       }

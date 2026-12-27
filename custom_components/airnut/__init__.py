@@ -33,12 +33,16 @@ from .const import (
     CONF_NIGHT_END_HOUR,
     CONF_NIGHT_START_HOUR,
     CONF_WEATHE_CODE,
+    CONF_WEATHER_LATITUDE,
+    CONF_WEATHER_LONGITUDE,
     DEFAULT_DISPLAY_TIME_OFFSET,
     DEFAULT_ENTRY_SCAN_INTERVAL,
     DEFAULT_IS_NIGHT_UPDATE,
     DEFAULT_NIGHT_END_HOUR,
     DEFAULT_NIGHT_START_HOUR,
     DEFAULT_WEATHE_CODE,
+    DEFAULT_WEATHER_LATITUDE,
+    DEFAULT_WEATHER_LONGITUDE,
 )
 
 HOST_IP = "0.0.0.0"
@@ -47,6 +51,8 @@ ZERO_TIME = datetime.datetime.fromtimestamp(0)
 weathestate = 0
 weathe_status = ""
 weathe_code = DEFAULT_WEATHE_CODE
+weather_latitude = DEFAULT_WEATHER_LATITUDE
+weather_longitude = DEFAULT_WEATHER_LONGITUDE
 display_time_offset = DEFAULT_DISPLAY_TIME_OFFSET
 
 
@@ -99,6 +105,17 @@ def _as_timedelta(value):
     return SCAN_INTERVAL
 
 
+def _legacy_weather_coordinates(city_code):
+    """Map the user's previous weather codes to coordinate-based locations."""
+
+    if str(city_code or "") == "101010100":
+        return 25.0330, 121.5654
+    if str(city_code or "") == "101230201":
+        # The user selected Xiamen because the previous provider lacked Kinmen.
+        return DEFAULT_WEATHER_LATITUDE, DEFAULT_WEATHER_LONGITUDE
+    return DEFAULT_WEATHER_LATITUDE, DEFAULT_WEATHER_LONGITUDE
+
+
 def _entry_settings(entry):
     """Return runtime settings stored by a config entry."""
 
@@ -113,6 +130,14 @@ def _entry_settings(entry):
         ),
         CONF_SCAN_INTERVAL: options.get(CONF_SCAN_INTERVAL, DEFAULT_ENTRY_SCAN_INTERVAL),
         CONF_WEATHE_CODE: options.get(CONF_WEATHE_CODE, DEFAULT_WEATHE_CODE),
+        CONF_WEATHER_LATITUDE: options.get(
+            CONF_WEATHER_LATITUDE,
+            _legacy_weather_coordinates(options.get(CONF_WEATHE_CODE))[0],
+        ),
+        CONF_WEATHER_LONGITUDE: options.get(
+            CONF_WEATHER_LONGITUDE,
+            _legacy_weather_coordinates(options.get(CONF_WEATHE_CODE))[1],
+        ),
         CONF_DISPLAY_TIME_OFFSET: options.get(
             CONF_DISPLAY_TIME_OFFSET, DEFAULT_DISPLAY_TIME_OFFSET
         ),
@@ -123,8 +148,15 @@ def _set_global_settings(settings):
     """Keep the existing AirNut protocol globals in sync with UI/YAML settings."""
 
     global weathe_code
+    global weather_latitude
+    global weather_longitude
     global display_time_offset
     weathe_code = settings.get(CONF_WEATHE_CODE, DEFAULT_WEATHE_CODE)
+    legacy_coordinates = _legacy_weather_coordinates(
+        settings.get(CONF_WEATHE_CODE, DEFAULT_WEATHE_CODE)
+    )
+    weather_latitude = float(settings.get(CONF_WEATHER_LATITUDE, legacy_coordinates[0]))
+    weather_longitude = float(settings.get(CONF_WEATHER_LONGITUDE, legacy_coordinates[1]))
     display_time_offset = settings.get(
         CONF_DISPLAY_TIME_OFFSET, DEFAULT_DISPLAY_TIME_OFFSET
     )
@@ -334,41 +366,40 @@ def _parse_weather_com_cn_forecast_response(response_text):
 
 
 def _fetch_weather_status():
-    """Fetch weather text for the configured Chinese weather city code.
+    """Fetch current modeled conditions from Open-Meteo for the saved location."""
 
-    The former api.help.bj.cn endpoint is no longer reliably reachable. The
-    weather.com.cn endpoint keeps the same 9-digit city code and returns the
-    current Chinese weather label used by the AirNut display.
-    """
-
-    city_code = str(weathe_code).strip()
-    if not city_code:
-        raise ValueError("weather city code is empty")
-
-    primary_url = f"https://d1.weather.com.cn/sk_2d/{city_code}.html"
-    try:
-        response = requests.get(primary_url, headers=_WEATHER_HEADERS, timeout=15)
-        response.raise_for_status()
-        response.encoding = "utf-8"
-        return _parse_weather_com_cn_response(response.text)
-    except (requests.RequestException, ValueError) as primary_error:
-        fallback_url = f"https://d1.weather.com.cn/dingzhi/{city_code}.html"
-        try:
-            response = requests.get(fallback_url, headers=_WEATHER_HEADERS, timeout=15)
-            response.raise_for_status()
-            response.encoding = "utf-8"
-            weather = _parse_weather_com_cn_forecast_response(response.text)
-            _LOGGER.info(
-                "Airnut weather using forecast fallback: city_code=%s weather=%s",
-                city_code,
-                weather,
-            )
-            return weather
-        except (requests.RequestException, ValueError) as fallback_error:
-            raise RuntimeError(
-                f"live endpoint failed ({primary_error}); forecast fallback failed "
-                f"({fallback_error})"
-            ) from fallback_error
+    response = requests.get(
+        "https://api.open-meteo.com/v1/forecast",
+        params={
+            "latitude": weather_latitude,
+            "longitude": weather_longitude,
+            "current": "weather_code",
+            "timezone": "Asia/Taipei",
+        },
+        timeout=15,
+    )
+    response.raise_for_status()
+    code = response.json().get("current", {}).get("weather_code")
+    if code is None:
+        raise ValueError("Open-Meteo response did not contain current.weather_code")
+    code = int(code)
+    if code in (0, 1):
+        return "晴"
+    if code == 2:
+        return "多雲"
+    if code == 3:
+        return "陰"
+    if code in (45, 48):
+        return "霧"
+    if code in (51, 53, 55, 56, 57):
+        return "毛毛雨"
+    if code in (61, 63, 65, 66, 67, 80, 81, 82):
+        return "陣雨" if code >= 80 else "雨"
+    if code in (71, 73, 75, 77, 85, 86):
+        return "雪"
+    if code in (95, 96, 99):
+        return "雷雨"
+    raise ValueError(f"Unsupported Open-Meteo weather_code: {code}")
 
 
 def func_weather():
@@ -381,8 +412,9 @@ def func_weather():
             weathe_status = weather
             weathestate = _weather_to_airnut_state(weather)
             _LOGGER.info(
-                "Airnut weather updated: city_code=%s weather=%s state=%s",
-                weathe_code,
+                "Airnut weather updated: location=%.5f,%.5f weather=%s state=%s",
+                weather_latitude,
+                weather_longitude,
                 weather,
                 weathestate,
             )
@@ -391,8 +423,9 @@ def func_weather():
         except Exception as err:  # Keep the socket service alive if weather is unavailable.
             errcount = errcount + 1
             _LOGGER.warning(
-                "Airnut weather update failed for city_code=%s (%s/%s): %s",
-                weathe_code,
+                "Airnut weather update failed for location=%.5f,%.5f (%s/%s): %s",
+                weather_latitude,
+                weather_longitude,
                 errcount,
                 3,
                 err,
