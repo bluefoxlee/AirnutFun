@@ -195,7 +195,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
 
 
 _WEATHER_HEADERS = {
-    "Referer": "http://www.weather.com.cn/",
+    "Referer": "https://www.weather.com.cn/",
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
         "AppleWebKit/537.36 (KHTML, like Gecko) "
