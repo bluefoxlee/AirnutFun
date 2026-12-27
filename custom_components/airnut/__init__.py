@@ -319,6 +319,20 @@ def _parse_weather_com_cn_response(response_text):
     return weather
 
 
+def _parse_weather_com_cn_forecast_response(response_text):
+    """Parse the same provider's city forecast response as a fallback."""
+
+    match = re.search(r'"weatherinfo"\s*:\s*(\{.*?\})', response_text, re.S)
+    if not match:
+        raise ValueError("weather.com.cn forecast response did not contain weatherinfo")
+
+    data = json.loads(match.group(1))
+    weather = _normalize_weather_text(data.get("weather", ""))
+    if not weather:
+        raise ValueError("weather.com.cn forecast response did not contain weather")
+    return weather
+
+
 def _fetch_weather_status():
     """Fetch weather text for the configured Chinese weather city code.
 
@@ -332,10 +346,29 @@ def _fetch_weather_status():
         raise ValueError("weather city code is empty")
 
     primary_url = f"https://d1.weather.com.cn/sk_2d/{city_code}.html"
-    response = requests.get(primary_url, headers=_WEATHER_HEADERS, timeout=15)
-    response.raise_for_status()
-    response.encoding = "utf-8"
-    return _parse_weather_com_cn_response(response.text)
+    try:
+        response = requests.get(primary_url, headers=_WEATHER_HEADERS, timeout=15)
+        response.raise_for_status()
+        response.encoding = "utf-8"
+        return _parse_weather_com_cn_response(response.text)
+    except (requests.RequestException, ValueError) as primary_error:
+        fallback_url = f"https://d1.weather.com.cn/dingzhi/{city_code}.html"
+        try:
+            response = requests.get(fallback_url, headers=_WEATHER_HEADERS, timeout=15)
+            response.raise_for_status()
+            response.encoding = "utf-8"
+            weather = _parse_weather_com_cn_forecast_response(response.text)
+            _LOGGER.info(
+                "Airnut weather using forecast fallback: city_code=%s weather=%s",
+                city_code,
+                weather,
+            )
+            return weather
+        except (requests.RequestException, ValueError) as fallback_error:
+            raise RuntimeError(
+                f"live endpoint failed ({primary_error}); forecast fallback failed "
+                f"({fallback_error})"
+            ) from fallback_error
 
 
 def func_weather():
